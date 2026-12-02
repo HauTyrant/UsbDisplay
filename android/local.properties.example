@@ -1,0 +1,2 @@
+# Sao chép thành local.properties và trỏ tới Android SDK của bạn
+sdk.dir=C\:/Users/YOU/AppData/Local/Android/Sdk

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="512" height="512">
+  <!-- USB Display logo: màn hình PC + máy tính bảng (màn hình mở rộng) nối bằng cáp USB.
+       Hệ toạ độ 108×108 giống adaptive icon của Android; tile bo góc dùng cho icon Windows. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#06B6D4"/>
+    </linearGradient>
+    <linearGradient id="scr" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1E3A8A"/>
+      <stop offset="1" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="100" height="100" rx="24" fill="url(#bg)"/>
+  <g id="fg" transform="translate(54 54) scale(1.32) translate(-54 -54)">
+    <!-- cáp USB: từ chân màn hình tới cạnh dưới máy tính bảng -->
+    <path d="M47 67.5 C47 78 69 79 69 71" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
+    <!-- màn hình PC -->
+    <rect x="27" y="33" width="40" height="27" rx="3" fill="#FFFFFF"/>
+    <rect x="30" y="36" width="34" height="21" rx="1.2" fill="url(#scr)"/>
+    <rect x="44.5" y="60" width="5" height="5" fill="#FFFFFF"/>
+    <rect x="39" y="64.5" width="16" height="3" rx="1.5" fill="#FFFFFF"/>
+    <!-- máy tính bảng (phía trước, có viền tách nền) -->
+    <rect x="50.5" y="45.5" width="33" height="24" rx="4.5" fill="#1E40AF"/>
+    <rect x="53" y="48" width="28" height="19" rx="3" fill="#FFFFFF"/>
+    <rect x="55.5" y="50.5" width="23" height="14" rx="1" fill="url(#scr)"/>
+    <!-- "cửa sổ" kéo dài từ màn hình PC sang máy tính bảng = màn hình mở rộng -->
+    <rect x="33" y="40" width="14" height="9" rx="1" fill="#67E8F9"/>
+    <rect x="58" y="53" width="12" height="7" rx="1" fill="#67E8F9" fill-opacity="0.85"/>
+  </g>
+</svg>

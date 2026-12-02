@@ -1,0 +1,18 @@
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+pc/bin/
+pc/obj/
+dist/
+
+# Kết quả kiểm thử cục bộ (log, ghi âm micro, ảnh chụp)
+docs/testrun/
+/session*.png
+/session*.log
+*.wav
+
+# IDE
+.vs/
+.idea/
+*.user
