@@ -26,10 +26,24 @@ final class DeviceInfo {
         return best;
     }
 
+    /**
+     * Tần số quét thực sự đang dùng: mode hệ thống đang chạy sau khi app đã xin mode tốt nhất.
+     * Nhiều hãng (vivo/iQOO, Xiaomi, Samsung…) có cài đặt giới hạn tần số quét (vd. panel 144 Hz nhưng người dùng chọn 120 Hz)
+     * nên mode tốt nhất trong danh sách chưa chắc được cấp. Chỉ lấy mode đang chạy khi cùng độ phân giải vật lý.
+     */
+    static float effectiveRefresh(Display display, Display.Mode best) {
+        Display.Mode cur = display.getMode();
+        if (cur.getPhysicalWidth() == best.getPhysicalWidth() && cur.getPhysicalHeight() == best.getPhysicalHeight()
+                && cur.getRefreshRate() >= 47f) {
+            return Math.min(cur.getRefreshRate(), best.getRefreshRate());
+        }
+        return best.getRefreshRate();
+    }
+
     static JSONObject hello(Display display, Display.Mode mode) throws JSONException {
         int pw = mode.getPhysicalWidth(), ph = mode.getPhysicalHeight();
         int w = Math.max(pw, ph), h = Math.min(pw, ph); // hướng ngang mặc định
-        float hz = mode.getRefreshRate();
+        float hz = effectiveRefresh(display, mode);
 
         JSONObject o = new JSONObject();
         o.put("type", "hello");
@@ -40,6 +54,7 @@ final class DeviceInfo {
         o.put("width", w);
         o.put("height", h);
         o.put("refresh", hz);
+        o.put("maxRefresh", mode.getRefreshRate());
         o.put("activeRefresh", display.getMode().getRefreshRate());
 
         DisplayMetrics dm = new DisplayMetrics();

@@ -3,6 +3,14 @@ namespace UsbDisplay;
 /// <summary>Quyết định màn hình nguồn, độ phân giải, fps, codec, encoder, bitrate cho một phiên.</summary>
 public static class Planner
 {
+    /// <summary>Tự thêm mode còn thiếu vào driver ảo (hiện hộp thoại UAC). Tắt khi chạy kiểm thử không có người.</summary>
+    public static bool AutoAddMode = true;
+    /// <summary>Mode người dùng đã từ chối cấp quyền trong lần chạy này -> không hỏi lại.</summary>
+    static readonly HashSet<(int, int, int)> Declined = new();
+
+    static (int w, int h, int hz) BestExact(IEnumerable<(int w, int h, int hz)> modes, int w, int h, int wantHz)
+        => modes.Where(m => m.w == w && m.h == h && m.hz <= wantHz + 1).OrderByDescending(m => m.hz).FirstOrDefault();
+
     public static StreamPlan Make(DeviceHello h, Settings settings, HashSet<string> encoders, string ffmpeg, Action<string> log)
     {
         var s = settings;
@@ -22,15 +30,48 @@ public static class Planner
         if (s.MatchMode && mon.IsVirtual)
         {
             var modes = Displays.Modes(mon.DeviceName);
-            var cur = Displays.CurrentMode(mon.DeviceName);
-            var cand = modes.Where(m => m.w == devW && m.h == devH && m.hz <= wantHz + 1)
-                            .OrderByDescending(m => m.hz).FirstOrDefault();
+            var cand = BestExact(modes, devW, devH, wantHz);
+
+            // Thiếu đúng độ phân giải của thiết bị (hoặc thiếu tần số) -> tự thêm vào driver ảo (1 lần xin quyền admin cho mỗi mode mới)
+            bool missingRes = cand == default, missingHz = !missingRes && cand.hz < wantHz - 1;
+            if ((missingRes || missingHz) && AutoAddMode && Vdd.IsInstalled && !Declined.Contains((devW, devH, wantHz)))
+            {
+                log($"Driver ảo chưa có {devW}×{devH} @ {wantHz}Hz – đang thêm (Windows sẽ hỏi quyền quản trị, hãy bấm Yes)…");
+                var (ok, msg) = Vdd.AddModeElevated(devW, devH, wantHz);
+                log(msg);
+                if (ok)
+                {
+                    // driver vừa khởi động lại: màn hình ảo có thể đổi tên (DISPLAYn) -> tìm lại
+                    for (int i = 0; i < 20; i++)
+                    {
+                        Thread.Sleep(500);
+                        outputs = Displays.Enumerate();
+                        var v = outputs.FirstOrDefault(o => o.IsVirtual);
+                        if (v != null && BestExact(Displays.Modes(v.DeviceName), devW, devH, wantHz) != default) { mon = v; break; }
+                    }
+                    mon = outputs.FirstOrDefault(o => o.DeviceName == mon.DeviceName) ?? outputs.FirstOrDefault(o => o.IsVirtual) ?? mon;
+                    modes = Displays.Modes(mon.DeviceName);
+                    cand = BestExact(modes, devW, devH, wantHz);
+                }
+                else Declined.Add((devW, devH, wantHz)); // không hỏi lại trong lần chạy này
+            }
+
             if (cand == default)
             {
-                log($"Driver ảo chưa có mode {devW}×{devH}. Bấm \"Thêm mode của thiết bị vào driver ảo…\" rồi Bắt đầu lại. Tạm dùng {mon.Bounds.Width}×{mon.Bounds.Height}.");
+                // Dự phòng: mode có tỉ lệ khung gần nhất (ít viền đen nhất), ưu tiên độ phân giải gần thiết bị và tần số cao
+                double ar = (double)devW / devH;
+                cand = modes.Where(m => m.hz <= wantHz + 1 && m.hz >= 30)
+                            .OrderBy(m => Math.Round(Math.Abs(Math.Log((double)m.w / m.h / ar)), 2))
+                            .ThenBy(m => Math.Abs((long)m.w * m.h - (long)devW * devH))
+                            .ThenByDescending(m => m.hz)
+                            .FirstOrDefault();
+                if (cand != default)
+                    log($"Driver ảo chưa có {devW}×{devH}: tạm dùng {cand.w}×{cand.h} (tỉ lệ gần nhất) – sẽ có viền đen. Bấm \"Thêm độ phân giải…\" để hiển thị kín màn hình.");
             }
-            else
+
+            if (cand != default)
             {
+                var cur = Displays.CurrentMode(mon.DeviceName);
                 if (cur == null || cur.Value != cand)
                 {
                     log($"Đặt {mon.DeviceName} = {cand.w}×{cand.h} @ {cand.hz}Hz");
@@ -40,8 +81,8 @@ public static class Planner
                     outputs = Displays.Enumerate();
                     mon = outputs.FirstOrDefault(o => o.DeviceName == mon.DeviceName) ?? mon;
                 }
-                if (cand.hz < wantHz - 1)
-                    log($"Driver ảo chỉ có tối đa {cand.hz}Hz ở độ phân giải này (thiết bị hỗ trợ {wantHz}Hz) – dùng nút \"Thêm mode…\" để bổ sung.");
+                if (cand.w == devW && cand.h == devH && cand.hz < wantHz - 1)
+                    log($"Driver ảo chỉ có tối đa {cand.hz}Hz ở độ phân giải này (thiết bị chạy {wantHz}Hz).");
             }
         }
         else if (!mon.IsVirtual)

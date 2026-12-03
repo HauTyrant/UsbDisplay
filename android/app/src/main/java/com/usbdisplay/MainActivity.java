@@ -77,6 +77,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
     private final Runnable hideBanner = () -> banner.animate().alpha(0f).translationY(-banner.getHeight() - 40)
             .setDuration(350).withEndAction(() -> banner.setVisibility(View.GONE)).start();
 
+    private void updateFooter(Display display) {
+        if (overlay == null) return;
+        int mw = Math.max(bestMode.getPhysicalWidth(), bestMode.getPhysicalHeight());
+        int mh = Math.min(bestMode.getPhysicalWidth(), bestMode.getPhysicalHeight());
+        float hz = DeviceInfo.effectiveRefresh(display, bestMode);
+        String cap = hz < bestMode.getRefreshRate() - 1
+                ? String.format(Locale.US, " (máy hỗ trợ %.0f Hz, đang giới hạn trong Cài đặt)", bestMode.getRefreshRate()) : "";
+        overlay.setFooter(String.format(Locale.US, "USB Display  ·  %s  ·  %d × %d  @  %.0f Hz%s",
+                Build.MODEL, mw, mh, hz, cap));
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -162,10 +173,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, St
         setContentView(root);
         hideSystemUi();
 
-        int mw = Math.max(bestMode.getPhysicalWidth(), bestMode.getPhysicalHeight());
-        int mh = Math.min(bestMode.getPhysicalWidth(), bestMode.getPhysicalHeight());
-        overlay.setFooter(String.format(Locale.US, "USB Display  ·  %s  ·  %d × %d  @  %.0f Hz",
-                Build.MODEL, mw, mh, bestMode.getRefreshRate()));
+        updateFooter(display);
+        // hệ thống đổi mode sau khi nhận preferredDisplayModeId -> cập nhật lại tần số thực tế
+        root.postDelayed(() -> updateFooter(display), 1500);
 
         videoView.getHolder().addCallback(this);
         videoView.setOnTouchListener((v, e) -> {
