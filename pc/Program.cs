@@ -64,6 +64,7 @@ static class Program
         }
 
         // Chế độ nâng quyền: cài Virtual Display Driver từ gói đã ký: --vdd-install <dir> [w h hz]
+        if (args.Length >= 1 && args[0] == "--vdd-diag") { Console.WriteLine(Vdd.Diagnostics()); return 0; }
         if (args.Length >= 2 && args[0] == "--vdd-install")
         {
             var logPath = Path.Combine(Path.GetTempPath(), "UsbDisplay-vdd-install.log");
@@ -164,6 +165,44 @@ static class Program
             return SessionTest(args[1], int.Parse(args[2]), args.Length > 3 ? args[3] : "auto",
                 args.Length > 4 ? args[4] : "auto", args.Length > 5 ? string.Join(" ", args.Skip(5)) : "");
 
+        // Chiếu điện thoại lên PC không cần giao diện chính: --mirrortest <serial> <seconds> [codec=h264] [max=0] [fps=0] [mbps=0] [audio=1] [shot=file.png] [full=1]
+        if (args.Length >= 3 && args[0] == "--mirrortest")
+            return MirrorTest(args[1], int.Parse(args[2]), args.Skip(3).ToArray());
+
+        // Thử điều khiển điện thoại: --ctltest <serial> <lệnh;lệnh;...>  (lệnh: home | back | tap x y | swipe x1 y1 x2 y2 | scroll x y d | text chữ | key code | wait ms)
+        if (args.Length >= 3 && args[0] == "--ctltest")
+        {
+            using var c = new MirrorControl(args[1]);
+            c.Log += s => Console.WriteLine(s);
+            c.Start();
+            for (int i = 0; i < 100 && !c.Ready; i++) Thread.Sleep(100);
+            if (!c.Ready) { Console.WriteLine("không sẵn sàng"); return 2; }
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            foreach (var cmd in string.Join(" ", args.Skip(2)).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var p = cmd.Split(' ', 2);
+                double[] n = p.Length > 1 ? p[1].Split(' ').Select(v => double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : 0).ToArray() : Array.Empty<double>();
+                switch (p[0])
+                {
+                    case "home": c.Tap(AndroidKeys.Home); break;
+                    case "back": c.Tap(AndroidKeys.Back); break;
+                    case "key": c.Tap((int)n[0]); break;
+                    case "tap": c.Touch(0, n[0], n[1]); Thread.Sleep(40); c.Touch(1, n[0], n[1]); break;
+                    case "swipe":
+                        c.Touch(0, n[0], n[1]);
+                        for (int s = 1; s <= 20; s++) { Thread.Sleep(10); c.Touch(2, n[0] + (n[2] - n[0]) * s / 20, n[1] + (n[3] - n[1]) * s / 20); }
+                        c.Touch(1, n[2], n[3]);
+                        break;
+                    case "scroll": c.Scroll(n[0], n[1], n[2]); break;
+                    case "text": c.Text(p[1]); break;
+                    case "wait": Thread.Sleep((int)n[0]); break;
+                }
+                Console.WriteLine($"[{sw.ElapsedMilliseconds,5}] {cmd}");
+            }
+            Thread.Sleep(500);
+            return 0;
+        }
+
         // Chụp giao diện để kiểm tra: --uishot <png> <home|settings|settings-scrolled|log> <light|dark|auto> [live]
         if (args.Length >= 4 && args[0] == "--uishot")
         {
@@ -180,6 +219,63 @@ static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new MainForm());
         return 0;
+    }
+
+    static int MirrorTest(string serial, int seconds, string[] opts)
+    {
+        TimeBeginPeriod(1);
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        var t0 = System.Diagnostics.Stopwatch.StartNew();
+        void Log(string s) => Console.WriteLine($"[{t0.ElapsedMilliseconds,6}] {s}");
+        string Opt(string k, string d) => opts.FirstOrDefault(o => o.StartsWith(k + "="))?.Substring(k.Length + 1) ?? d;
+        var o = new MirrorOptions
+        {
+            Codec = Opt("codec", "h264"),
+            MaxSize = int.Parse(Opt("max", "-1")),
+            Fps = int.Parse(Opt("fps", "0")),
+            BitrateMbps = int.Parse(Opt("mbps", "0")),
+            Audio = Opt("audio", "1") == "1",
+            SkipConsent = Opt("skipconsent", "0") == "1",
+            LegacyCapture = Opt("legacy", "0") == "1",
+        };
+        var extra = new System.Text.Json.Nodes.JsonObject();
+        if (Opt("oprate", null) is string opr) extra["opRate"] = int.Parse(opr);
+        if (Opt("latency", null) is string lat) extra["latency"] = int.Parse(lat);
+        if (Opt("bpp", null) is string bppS) extra["bpp"] = double.Parse(bppS, System.Globalization.CultureInfo.InvariantCulture);
+        if (Opt("perffps", null) is string pf) extra["perfFps"] = int.Parse(pf);
+        var vend = new System.Text.Json.Nodes.JsonObject();
+        foreach (var a in opts.Where(x => x.StartsWith("vendor.") && x.Contains('=')))
+        { int eq = a.IndexOf('='); vend[a[..eq]] = int.Parse(a[(eq + 1)..]); }
+        if (vend.Count > 0) extra["vendor"] = vend;
+        if (extra.Count > 0) { o.Extra = extra; Log("extra: " + extra.ToJsonString()); }
+        Environment.SetEnvironmentVariable("USBDISPLAY_MIRROR_DEBUG", "1");
+        string shot = Opt("shot", null);
+        Log($"HEVC trên PC: {(MirrorRenderer.CanDecode("hevc") ? "có" : "không")}, H.264: {(MirrorRenderer.CanDecode("h264") ? "có" : "không")}");
+        int rc = 0;
+        var win = new MirrorWindow(serial, o);
+        win.LogLine += s => Log(s);
+        win.ControlEnabled = Opt("ctl", "1") == "1";
+        if (Opt("ctlhome", "0") == "1") win.Started += _ => Task.Delay(2500).ContinueWith(_ => { win.Session.SendControl("k 0 3 0"); win.Session.SendControl("k 1 3 0"); Log("ctl: đã gửi HOME qua phiên (shell=" + win.Session.ShellMode + ")"); });
+        win.StatsUpdated += st => Log(
+            $"STATS fps={st.Fps:0.0} rx={st.RecvFps:0.0} phone={st.PhoneFps:0.0} {st.Mbps:0.0}Mbps lat={st.LatencyMs:0.0}ms p95={st.LatencyP95Ms:0.0} max={st.LatencyMaxMs:0.0} " +
+            $"enc={st.EncodeMs:0.0} dec={st.DecodeMs:0.0} rtt={st.RttMs:0.00} q={st.Queue} drop={st.Dropped} audio={st.AudioState} aq={st.AudioQueueMs:0.0}ms under={st.AudioUnderruns}");
+        win.Started += i => { if (Opt("full", "0") == "1") win.ToggleFullscreen(); };
+        win.SessionEnded += (why, lost) => { Log($"ended: {why} lost={lost}"); if (win.Visible) win.Close(); else Application.ExitThread(); rc = lost ? 3 : 0; };
+        var timer = new System.Windows.Forms.Timer { Interval = seconds * 1000 };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (shot != null && win.Visible) { try { win.SaveShot(shot); Log("shot: " + shot); } catch (Exception e) { Log("shot lỗi: " + e.Message); } }
+            win.Close();
+            Application.ExitThread();
+        };
+        timer.Start();
+        win.FormClosed += (_, _) => Application.ExitThread();
+        win.Begin();
+        Application.Run();
+        win.Session.Join(3000);
+        Log("done");
+        return rc;
     }
 
     static int SessionTest(string serial, int seconds, string monitor, string codec, string opts)

@@ -4,6 +4,11 @@
     <!-- micro tablet làm đầu vào âm thanh cho PC (chỉ dùng khi PC bật tính năng micro) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- chiếu màn hình điện thoại lên PC: dịch vụ nền quay màn hình -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
         android:label="USB Display"
         android:icon="@mipmap/ic_launcher"
@@ -24,5 +29,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- xin quyền quay màn hình (PC mở qua adb), không có giao diện -->
+        <activity
+            android:name=".MirrorActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name=".MirrorService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

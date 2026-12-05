@@ -14,6 +14,88 @@ static class Vdd
 
     public static bool IsInstalled => File.Exists(SettingsPath);
 
+    /// <summary>
+    /// Windows thật sự đang có màn hình ảo (đang bật, hoặc đang tạm tháo và sẽ được gắn lại khi Bắt đầu).
+    /// Khác IsInstalled: có thể đã có vdd_settings.xml nhưng thiết bị driver bị tắt / lỗi / chưa tạo.
+    /// </summary>
+    public static bool HasVirtualDisplay()
+    {
+        try { return Displays.Enumerate().Any(o => o.IsVirtual) || VirtualScreen.Detached() != null; }
+        catch { return false; }
+    }
+
+    /// <summary>Thông tin chẩn đoán màn hình ảo (để người dùng gửi cho người hỗ trợ).</summary>
+    public static string Diagnostics()
+    {
+        var sb = new System.Text.StringBuilder();
+        void Line(string s) => sb.AppendLine(s);
+        Line("USB Display – chẩn đoán màn hình ảo  " + DateTime.Now.ToString("yyyy-MM-dd HH:mm"));
+        try
+        {
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            int.TryParse(k?.GetValue("CurrentBuild")?.ToString(), out int build);
+            string product = (k?.GetValue("ProductName")?.ToString() ?? "Windows").Replace("Windows 10", build >= 22000 ? "Windows 11" : "Windows 10");
+            Line($"Windows: {product} {k?.GetValue("DisplayVersion") ?? k?.GetValue("ReleaseId")} build {build}.{k?.GetValue("UBR")} ({RuntimeInformation.OSArchitecture})");
+        }
+        catch (Exception e) { Line("Windows: ? " + e.Message); }
+        Line("vdd_settings.xml: " + (File.Exists(SettingsPath) ? "có" : "KHÔNG"));
+        Line("Gói driver kèm app: " + (File.Exists(Path.Combine(BundledDriverDir, "MttVDD.inf")) ? "có" : "KHÔNG") + " (" + BundledDriverDir + ")");
+        Line("");
+        Line("[Thiết bị Display trong Device Manager]");
+        try
+        {
+            var psi = new ProcessStartInfo("powershell.exe",
+                "-NoProfile -Command \"Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | ForEach-Object { " +
+                "$_.FriendlyName + ' | ' + $_.Status + ' | ' + $_.Problem + ' | ' + $_.InstanceId }\"")
+            { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true, StandardOutputEncoding = System.Text.Encoding.UTF8 };
+            using var p = Process.Start(psi)!;
+            sb.Append(p.StandardOutput.ReadToEnd());
+            p.WaitForExit(15000);
+        }
+        catch (Exception e) { Line("lỗi: " + e.Message); }
+        Line("");
+        Line("[Nguồn hiển thị GDI]");
+        try
+        {
+            foreach (var a in Displays.Adapters())
+                Line($"{a.DeviceName} | {a.DeviceString} | {a.DeviceId} | {(a.Attached ? "đang gắn" : "không gắn")}{(a.LooksVirtual ? " | ẢO" : "")}");
+        }
+        catch (Exception e) { Line("lỗi: " + e.Message); }
+        Line("");
+        Line("[Màn hình DXGI]");
+        try
+        {
+            foreach (var o in Displays.Enumerate())
+                Line($"{o.DeviceName} | {o.FriendlyName} | {o.AdapterName} | {o.Bounds.Width}×{o.Bounds.Height} @ {o.RefreshHz} Hz{(o.IsVirtual ? " | ẢO" : "")}{(o.IsPrimary ? " | chính" : "")}");
+        }
+        catch (Exception e) { Line("lỗi: " + e.Message); }
+        return sb.ToString();
+    }
+
+    /// <summary>Trạng thái thiết bị Root\MttVDD trong Device Manager (vd. "OK", "Error mã 43"), null nếu không có thiết bị.</summary>
+    public static string DeviceStatus()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("powershell.exe",
+                "-NoProfile -Command \"Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | " +
+                "Where-Object { $_.HardwareID -contains 'Root\\MttVDD' } | ForEach-Object { '' + $_.Status + '|' + $_.Problem }\"")
+            { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+            using var p = Process.Start(psi)!;
+            var lines = p.StandardOutput.ReadToEnd().Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+            p.WaitForExit(15000);
+            if (lines.Count == 0) return null;
+            return string.Join(", ", lines.Select(l =>
+            {
+                var a = l.Split('|');
+                string prob = a.Length > 1 ? a[1] : "";
+                var m = System.Text.RegularExpressions.Regex.Match(prob, @"\d+");
+                return a[0] + (a[0] != "OK" && prob.Length > 0 ? " (" + prob + (m.Success ? ", mã " + m.Value : "") + ")" : "");
+            }));
+        }
+        catch { return null; }
+    }
+
     /// <summary>vdd_settings.xml đã có độ phân giải w×h chưa (đọc được không cần quyền admin).</summary>
     public static bool HasMode(int w, int h)
     {
@@ -170,7 +252,11 @@ static class Vdd
         if (w > 0) AddModeToXml(w, h, hz);
 
         // 2+3. Tạo thiết bị gốc Root\MttVDD (giống "devcon install") rồi cài driver đã ký cho nó
-        return InstallRootDriver(inf, HardwareId, GUID_DEVCLASS_DISPLAY, "Display", IsDeviceInstalled(), log);
+        bool existed = IsDeviceInstalled();
+        int rc = InstallRootDriver(inf, HardwareId, GUID_DEVCLASS_DISPLAY, "Display", existed, log);
+        // Thiết bị đã có từ trước (có thể đang bị tắt / lỗi) -> tắt rồi bật lại để Windows tạo màn hình ảo
+        if (rc == 0 && existed) log.WriteLine("restart " + RestartDriver());
+        return rc;
     }
 
     /// <summary>Tạo thiết bị "root-enumerated" với hardware ID cho trước (nếu chưa có) và cài driver từ .inf.</summary>

@@ -12,7 +12,7 @@
     <RollForward>LatestMajor</RollForward>
     <AssemblyName>UsbDisplay</AssemblyName>
     <RootNamespace>UsbDisplay</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.2.0</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
@@ -22,6 +22,14 @@
   <ItemGroup>
     <!-- logo vẽ ở thanh bên -->
     <EmbeddedResource Include="..\assets\logo-512.png" LogicalName="logo.png" />
+    <!-- mã QR ủng hộ tác giả -->
+    <EmbeddedResource Include="..\assets\donate-qr.jpg" LogicalName="donate-qr.jpg" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
   </ItemGroup>
 
 </Project>

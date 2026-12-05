@@ -18,9 +18,12 @@ public static class Planner
         try { VirtualScreen.Restore(s.Monitor, log); } catch (Exception e) { log("Bật lại màn hình ảo lỗi: " + e.Message); }
         var outputs = Displays.Enumerate();
         if (outputs.Count == 0) throw new Exception("Không tìm thấy màn hình nào qua DXGI");
+        // "auto" (mặc định) = luôn xuất ra màn hình ảo (mở rộng), không tự lùi về nhân bản màn hình chính
         OutputInfo mon = s.Monitor == "auto"
-            ? outputs.FirstOrDefault(o => o.IsVirtual) ?? outputs.FirstOrDefault(o => o.IsPrimary) ?? outputs[0]
+            ? outputs.FirstOrDefault(o => o.IsVirtual)
             : outputs.FirstOrDefault(o => o.DeviceName == s.Monitor);
+        if (mon == null && s.Monitor == "auto")
+            throw new Exception("Chưa có màn hình ảo – hãy cài Virtual Display Driver (Cài đặt → Driver màn hình ảo), hoặc chọn nhân bản một màn hình có sẵn trong Cài đặt → Màn hình");
         if (mon == null) throw new Exception("Màn hình đã chọn không còn tồn tại – bấm Quét lại");
 
         int devW = s.Portrait ? h.Height : h.Width;

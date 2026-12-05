@@ -7,6 +7,8 @@ Gồm 2 app:
 | `UsbDisplay.exe` (PC, Windows 10/11) | C# .NET 8+ WinForms, ffmpeg | Chụp màn hình (ảo), mã hoá phần cứng, gửi qua USB, nhận cảm ứng |
 | `UsbDisplay.apk` (Android 7.0+) | Java, MediaCodec | Giải mã phần cứng độ trễ thấp, hiển thị toàn màn hình, gửi cảm ứng về PC |
 
+Ngoài ra có chiều ngược lại – **chiếu màn hình điện thoại lên PC** kèm âm thanh (xem mục [Chiếu điện thoại lên PC](#chiếu-điện-thoại-lên-pc-kèm-âm-thanh-ghi-bằng-obs)).
+
 ## Kiến trúc
 
 ```
@@ -52,11 +54,11 @@ PC: RTX 3050 Laptop, màn 2560×1440 @ 144 Hz → Lenovo TB373FU (Dimensity 8300
 
 ### 1. Trên PC
 1. Cài **.NET Desktop Runtime 8 trở lên** (máy bạn đã có .NET 9).
-2. Cài **Virtual Display Driver** (để có màn hình mở rộng thật): trong app bấm **Cài Virtual Display Driver (màn hình ảo)…** (cần quyền admin).  
-   App cài trực tiếp từ gói driver đã ký số (SignPath Foundation) trong `dist\vdd\` – tải từ <https://github.com/VirtualDrivers/Virtual-Display-Driver/releases> (`Signed-Driver-v24.12.24-x64.zip`) – bằng SetupAPI (tạo thiết bị `Root\MttVDD`, giống `devcon`). Trình cài `setup.exe` của dự án **không** được ký số nên app không dùng.  
+2. Cài **Virtual Display Driver** (bắt buộc – để có màn hình mở rộng thật): lần đầu mở app, nếu máy chưa có màn hình ảo thì app chỉ hiện màn hình **Cài màn hình ảo để bắt đầu** với hướng dẫn từng bước và nút **Cài driver màn hình ảo** (Windows hỏi quyền admin → bấm Yes; có thể hỏi tin cậy nhà phát hành → bấm Install). Cài xong (Windows tạo được màn hình ảo) app mới mở giao diện chính. Nếu driver đã cài nhưng không chạy (bị tắt / lỗi trong Device Manager), màn hình này đổi thành **Sửa driver màn hình ảo** (cài lại + tắt/bật lại thiết bị) và ghi rõ trạng thái thiết bị.  
+   App cài trực tiếp từ gói driver đã ký số (SignPath Foundation) trong thư mục `vdd` cạnh `UsbDisplay.exe` (đi kèm sẵn trong file zip ở trang Releases) – tải từ <https://github.com/VirtualDrivers/Virtual-Display-Driver/releases> (`Signed-Driver-v24.12.24-x64.zip`) – bằng SetupAPI (tạo thiết bị `Root\MttVDD`, giống `devcon`). Trình cài `setup.exe` của dự án **không** được ký số nên app không dùng.  
    Sau khi cài sẽ có `C:\VirtualDisplayDriver\vdd_settings.xml` và màn hình mới **"VDD by MTT"** trong *Settings → Display* (chế độ Extend). Kéo nó tới vị trí mong muốn so với màn hình thật.  
    Gỡ: *Device Manager → Display adapters → Virtual Display Driver → Uninstall device*.  
-   *Không cài driver vẫn dùng được, nhưng chỉ ở chế độ nhân bản (mirror) một màn hình có sẵn.*
+   *Mặc định app luôn xuất ra màn hình ảo (chế độ mở rộng). Vẫn có thể chọn nhân bản một màn hình thật trong Cài đặt → Màn hình.*
 3. Đặt **ffmpeg.exe** (bản Windows ≥ 6.1, ví dụ <https://www.gyan.dev/ffmpeg/builds/> "essentials" hoặc "full") vào cùng thư mục với `UsbDisplay.exe`.
 4. `platform-tools\adb.exe` đã đi kèm trong `dist\`.
 
@@ -138,6 +140,43 @@ Mỗi gói: `[u8 type][u32 len][payload]`, big-endian, một socket song công.
 
 Quyền ghi âm trên tablet được cấp tự động qua USB. Tablet hiện nhãn "● Micro đang bật" khi micro đang được dùng.
 Danh sách kiểm thử: `docs/testcases-mic.md`.
+
+## Chiếu điện thoại lên PC (kèm âm thanh, ghi bằng OBS)
+
+Chiều ngược lại: xem màn hình điện thoại / máy tính bảng Android trong một cửa sổ trên PC.
+
+1. Trong app PC chọn **Chiếu điện thoại** → **Bắt đầu chiếu**.
+2. **Android 12 trở lên: không cần bấm gì trên điện thoại** – app quay màn hình bằng quyền shell của adb (cách của scrcpy), nên thấy đủ bàn phím, thanh trạng thái và không có hộp thoại xin phép. Android 10–11: bấm **Bắt đầu / Start now** trên điện thoại (hoặc bật **Không hỏi lại trên điện thoại**); khi chia sẻ màn hình kiểu này một số máy (vd. vivo) tự che bàn phím và thanh trạng thái.
+3. Cửa sổ "USB Display – <tên máy>" hiện ra đúng tỉ lệ màn hình điện thoại; F11 / nhấp đúp để toàn màn hình, Esc để thoát. Xoay điện thoại thì cửa sổ tự đổi chiều.
+
+```
+ Android                                                        Windows
+ màn hình ảo (quyền shell) ─▶ MediaCodec HW (H.264/HEVC,  ─┐
+                    (khung mới mỗi lần màn hình vẽ, tới 120/144 Hz)│ adb forward tcp:27184
+ đầu ra âm thanh (REMOTE_SUBMIX) ─▶ PCM 48 kHz stereo (10 ms/gói, không nén) ─┤ localabstract:usbdisplay_shell
+                                                                   ▼
+            Media Foundation (DXVA, MF_LOW_LATENCY) ─▶ texture NV12 ─▶ D3D11 Video Processor ─▶ swap chain lật
+            WASAPI (đệm ~40 ms) ─▶ loa mặc định hoặc thiết bị tuỳ chọn (vd. CABLE Input)
+```
+
+* **Đủ khung hình**: điện thoại mã hoá theo tần số quét thật (vd. 120 Hz), không B-frame, ưu tiên thời gian thực; màn hình đứng yên thì lặp lại khung mỗi 100 ms.
+* **Trễ thấp**: giải mã + hiển thị hoàn toàn trên GPU, mỗi khung trình chiếu ngay (Present không chờ vsync). App đo độ trễ từ lúc điện thoại dựng khung tới lúc PC trình chiếu (đồng bộ đồng hồ qua ping/pong) và hiện ở ô **Độ trễ**.
+* **Độ phân giải "Tự động" (mặc định)**: gửi vừa đúng số điểm ảnh màn PC lớn nhất hiển thị được (vd. màn 2560×1440: điện thoại dựng đứng 648×1440, xoay ngang 2560×1152), rồi lùi thêm nếu bộ mã hoá của điện thoại không kịp fps (PerformancePoint, Android 10+). Bitrate tự động ≈ 0,18 bit/điểm ảnh (tối đa 100 Mbps – qua USB dư băng thông).
+* **Số đo** (cuộn liên tục): vivo V2453A (Snapdragon, 120 Hz) – Tự động ≈ 115 fps, trễ ≈ 22 ms; Gốc 1256×2800 ≈ 115 fps, ≈ 30 ms. Lenovo Tab (MediaTek, 144 Hz) – 1920 px ≈ 126 fps, ≈ 17 ms; Gốc 2944×1840 ≈ 48 fps, ≈ 46 ms (bộ mã hoá quá tải). Màn hình đứng yên thì điện thoại gửi ít hoặc không gửi khung (PC giữ khung cuối).
+* Chỉ một cửa sổ PC chiếu một điện thoại tại một thời điểm; cửa sổ thứ hai sẽ chờ tới khi cửa sổ đầu đóng.
+* **Điều khiển bằng chuột & bàn phím** (bật/tắt trong trang *Chiếu điện thoại* hoặc phím **F9** trong cửa sổ): chuột trái = chạm/vuốt, chuột phải = Quay lại, chuột giữa = Màn hình chính, lăn chuột = cuộn; gõ phím trực tiếp (tiếng Việt/emoji đi qua clipboard của điện thoại), Ctrl+V dán chữ từ PC, Ctrl+A/C/X/Z như trên điện thoại. Chạy bằng quyền shell của adb (như scrcpy) – không cần bật Trợ năng trên điện thoại.
+* **OBS**: nguồn *Window Capture* → cửa sổ `USB Display – …`, phương pháp *Windows 10 (1903 trở lên)*; âm thanh: *Application Audio Capture* → `UsbDisplay.exe` (hoặc *Desktop Audio*).
+* **Âm thanh**: Android 12+ thu toàn bộ đầu ra âm thanh (kiểu scrcpy) – trong lúc chiếu điện thoại có thể không phát tiếng ra loa của nó. Android 10–11: thu qua chia sẻ màn hình (trừ âm thanh cuộc gọi và ứng dụng chặn ghi âm), điện thoại vẫn phát tiếng.
+* H.265 cần gói *HEVC Video Extensions* trên Windows; mặc định dùng H.264.
+* Mất kết nối giữa chừng (rút cáp, adb khởi động lại): điện thoại giữ quyền 30 giây, PC tự nối lại không cần bấm lại.
+
+Kiểm thử không giao diện: `UsbDisplay.exe --mirrortest <serial> <giây> [codec=h264] [max=-1 (tự động; 0 = gốc)] [fps=0] [mbps=0] [audio=1] [shot=file.png]` (in số đo mỗi giây).
+
+## Tác giả & ủng hộ
+
+USB Display do **Đặng Quang Hậu** ([@HauTyrant](https://github.com/HauTyrant)) phát triển và phát hành miễn phí. Nếu app giúp ích cho bạn, bạn có thể mời mình một ly cà phê ☕ – mọi khoản ủng hộ đều giúp app tiếp tục được cập nhật. Cảm ơn bạn!
+
+<p align="center"><img src="assets/donate-qr.jpg" alt="Mã QR nhận tiền – DANG QUANG HAU" width="280"><br><sub>Quét bằng app ngân hàng, MoMo hoặc ZaloPay (cũng có trong app: nút <b>Ủng hộ tác giả</b> ở thanh bên)</sub></p>
 
 ## Giấy phép
 

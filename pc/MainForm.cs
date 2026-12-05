@@ -9,7 +9,8 @@ namespace UsbDisplay;
 
 public sealed class Settings
 {
-    public string Monitor = "auto";
+    public string Monitor = "auto";   // auto = màn hình ảo (mở rộng) – mặc định
+    public int SettingsVersion;       // 2: Monitor mặc định chuyển về màn hình ảo
     public string Codec = "auto";
     public string Encoder = "auto";
     public int BitrateMbps = 0;
@@ -27,14 +28,27 @@ public sealed class Settings
     public bool MicEnabled = false;    // dùng micro máy tính bảng làm đầu vào âm thanh cho PC
     public string MicTarget = "auto";  // auto (micro ảo đầu tiên) / dev:<id thiết bị phát> / none
     public string MicSource = "voice"; // voice (lọc ồn, khử vọng) / raw
+    // chiếu điện thoại lên PC
+    public string MirrorCodec = "h264";
+    public int MirrorMaxSize = -1, MirrorFps = 0, MirrorBitrate = 0;
+    public bool MirrorAudio = true, MirrorTopMost = false, MirrorSkipConsent = false, MirrorControl = true;
+    public string MirrorAudioDevice = "default";
 
     static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "UsbDisplay", "settings.json");
     static readonly JsonSerializerOptions Opt = new() { IncludeFields = true, WriteIndented = true };
 
     public static Settings Load()
     {
-        try { return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Opt) ?? new Settings(); }
-        catch { return new Settings(); }
+        Settings s;
+        try { s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath), Opt) ?? new Settings(); }
+        catch { s = new Settings(); }
+        if (s.SettingsVersion < 2)
+        {
+            // bản 1.2+: luôn xuất ra màn hình ảo theo mặc định (tên \\.\DISPLAYn cũ có thể đã đổi)
+            s.Monitor = "auto";
+            s.SettingsVersion = 2;
+        }
+        return s;
     }
 
     public void Save()
@@ -50,7 +64,7 @@ public sealed class Settings
     public Settings Clone() => JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(this, Opt), Opt);
 }
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     // ---- chụp ảnh giao diện để kiểm tra (--uishot) ----
     public static string ShotPath, ShotPage = "home", ShotTheme, ShotDemo;
@@ -76,7 +90,9 @@ public sealed class MainForm : Form
     readonly VStack _sidebar = new() { Pad = new Padding(12, 14, 12, 14), Gap = 2 };
     readonly Panel _host = new() { Dock = DockStyle.Fill };
     readonly NavItem _navHome = new("Trang chính", Glyphs.Home), _navSettings = new("Cài đặt", Glyphs.Settings), _navLog = new("Nhật ký", Glyphs.Log);
-    readonly TextBlock _sideFooter = new("Phiên bản 1.0", 8.5f) { Color = () => Theme.TextFaint };
+    readonly TextBlock _sideFooter = new("Phiên bản 1.2  ·  © " + DonateForm.Author, 8.5f) { Color = () => Theme.TextFaint };
+    readonly DonateCard _donateCard = new();
+    readonly FlatButton _btnDonate =new("Ủng hộ tác giả", ButtonKind.Subtle, "") { HPad = 10 };
     ScrollPage _pageHome, _pageSettings;
     VStack _pageLog;
 
@@ -138,14 +154,27 @@ public sealed class MainForm : Form
 
         BuildSidebar();
         BuildHome();
+        BuildMirror();
         BuildSettings();
         BuildLog();
 
         _host.Controls.Add(_pageHome);
+        _host.Controls.Add(_pageMirror);
         _host.Controls.Add(_pageSettings);
         _host.Controls.Add(_pageLog);
         Controls.Add(_host);
         Controls.Add(_sidebar);
+
+        // Chưa có driver màn hình ảo -> chỉ hiện màn hình cài đặt driver, cài xong mới vào app
+        if (ShotPage == "vddgate" || (ShotPath == null && !VddGate.Ready()))
+        {
+            _gate = new VddGate();
+            _gate.Passed += EnterApp;
+            _host.Visible = false;
+            _sidebar.Visible = false;
+            Controls.Add(_gate);
+            _gate.BringToFront();
+        }
 
         LoadSettingsToUi();
         ShowPage(_navHome);
@@ -161,6 +190,7 @@ public sealed class MainForm : Form
         {
             _poll.Stop();
             SaveSettings();
+            StopMirror();
             _reconnectGen++;
             if (_pendingRelease is { } held)
             {
@@ -202,10 +232,21 @@ public sealed class MainForm : Form
     {
         _sidebar.Dock = DockStyle.Left;
         var spacer = new Control { TabStop = false };
-        _sidebar.Add(new Brand(), _navHome, _navSettings, _navLog, spacer, _sideFooter);
+        _sidebar.Add(new Brand(), _navHome, _navMirror, _navSettings, _navLog, spacer, _donateCard, _btnDonate, _sideFooter);
+        _sidebar.GapBefore(_sideFooter, 10);
+        _btnDonate.Click += (_, _) => ShowDonate();
+        _donateCard.Click += (_, _) => ShowDonate();
+        // cửa sổ đủ cao -> thẻ có mã QR; thấp -> chỉ một nút gọn (không đè lên các mục điều hướng)
+        void FitDonate()
+        {
+            bool big = _sidebar.Height >= this.S(660);
+            if (_donateCard.Visible != big) { _donateCard.Visible = big; _btnDonate.Visible = !big; _sidebar.PerformLayout(); }
+        }
+        _btnDonate.Visible = false;
+        _sidebar.Resize += (_, _) => FitDonate();
         _sidebar.GapBefore(_navHome, 22);
         _sidebar.Fill = spacer;
-        foreach (var n in new[] { _navHome, _navSettings, _navLog }) n.Click += (s, _) => ShowPage((NavItem)s);
+        foreach (var n in new[] { _navHome, _navMirror, _navSettings, _navLog }) n.Click += (s, _) => ShowPage((NavItem)s);
     }
 
     void BuildHome()
@@ -353,7 +394,7 @@ public sealed class MainForm : Form
         _rowVdd = new SettingRow(Glyphs.Display, "Màn hình ảo (driver)", "", _btnVdd);
         Group("Màn hình",
             new SettingRow(Glyphs.Display, "Màn hình hiển thị lên máy tính bảng",
-                "Tự động = dùng màn hình ảo để máy tính bảng là màn hình MỞ RỘNG. Chọn một màn hình thật để nhân bản nó.",
+                "Mặc định xuất ra màn hình ảo để máy tính bảng là màn hình MỞ RỘNG. Chọn một màn hình thật nếu chỉ muốn nhân bản nó.",
                 _cboMonitor, _btnRescan),
             new SettingRow(Glyphs.Sparkle, "Khớp độ phân giải với máy tính bảng",
                 "Đặt màn hình ảo đúng độ phân giải và tần số quét của thiết bị để hình sắc nét, không co giãn.", _swMatch),
@@ -422,8 +463,9 @@ public sealed class MainForm : Form
 
     void ShowPage(NavItem nav)
     {
-        foreach (var n in new[] { _navHome, _navSettings, _navLog }) n.Selected = n == nav;
+        foreach (var n in new[] { _navHome, _navMirror, _navSettings, _navLog }) n.Selected = n == nav;
         _pageHome.Visible = nav == _navHome;
+        _pageMirror.Visible = nav == _navMirror;
         _pageSettings.Visible = nav == _navSettings;
         _pageLog.Visible = nav == _navLog;
         if (nav == _navLog) { _log.SelectionStart = _log.TextLength; _log.ScrollToCaret(); }
@@ -523,6 +565,7 @@ public sealed class MainForm : Form
         _segTheme.SelectedIndex = _settings.Theme switch { "light" => 1, "dark" => 2, _ => 0 };
         _swMic.Checked = _settings.MicEnabled;
         _segMicSrc.SelectedIndex = _settings.MicSource == "raw" ? 1 : 0;
+        LoadMirrorSettings();
         UpdateInputHint();
     }
 
@@ -546,6 +589,7 @@ public sealed class MainForm : Form
         _settings.MicSource = _segMicSrc.SelectedIndex == 1 ? "raw" : "voice";
         if (_cboMic.SelectedKey != null) _settings.MicTarget = _cboMic.SelectedKey;
         if (_cboMonitor.SelectedKey != null) _settings.Monitor = _cboMonitor.SelectedKey;
+        SaveMirrorSettings();
         if (ShotPath == null) _settings.Save(); // chế độ chụp thử không được đụng vào cài đặt thật
         return _settings.Clone();
     }
@@ -575,9 +619,38 @@ public sealed class MainForm : Form
     // Khởi động
     // =====================================================================
 
-    async void OnShown(object sender, EventArgs e)
+    VddGate _gate;
+
+    void OnShown(object sender, EventArgs e)
     {
         ApplyTheme(); // lúc này mọi handle đã có -> thanh cuộn tối áp dụng được
+        if (_gate != null)
+        {
+            Theme.ThemeScrollbars(_gate);
+            Log("Chưa cài Virtual Display Driver – đang chờ cài driver màn hình ảo.");
+            if (ShotPath != null) _ = TakeShotLater();
+            return;
+        }
+        StartApp();
+    }
+
+    /// <summary>Driver ảo vừa cài xong trên màn hình chặn -> mở giao diện chính.</summary>
+    void EnterApp()
+    {
+        if (_gate == null) return;
+        var g = _gate;
+        _gate = null;
+        Controls.Remove(g);
+        g.Dispose();
+        _sidebar.Visible = true;
+        _host.Visible = true;
+        ApplyTheme();
+        Log("Đã có màn hình ảo.");
+        StartApp();
+    }
+
+    async void StartApp()
+    {
         // Chưa có phiên nào thì không ai nhìn thấy màn hình ảo (vd. lần trước app bị tắt ngang) -> đưa cửa sổ về màn hình chính
         if (_settings.ReleaseVirtual && ShotPath == null)
             try { VirtualScreen.ReleaseAll(Log); } catch (Exception ex) { Log("Tắt màn hình ảo lỗi: " + ex.Message); }
@@ -610,7 +683,7 @@ public sealed class MainForm : Form
 
     void UpdateAbout()
     {
-        _about.Text = "USB Display 1.0  ·  ffmpeg: " + (_ffmpeg ?? "không tìm thấy") + "  ·  adb: " + (Adb.PathOrNull ?? "không tìm thấy") +
+        _about.Text = "USB Display 1.2  ·  ffmpeg: " + (_ffmpeg ?? "không tìm thấy") + "  ·  adb: " + (Adb.PathOrNull ?? "không tìm thấy") +
                       (_encoders != null ? "  ·  encoder: " + (_encoders.Count > 0 ? string.Join(", ", _encoders) : "CPU") : "");
     }
 
@@ -646,6 +719,7 @@ public sealed class MainForm : Form
             var ready = list.FirstOrDefault(d => d.State == "device")?.Serial;
             var sel = list.Any(d => d.Serial == keep && d.State == "device") ? keep : ready ?? keep;
             _cboDevice.SetItems(list.Select(d => new Choice(d.Serial, DeviceLabel(d))), sel);
+            UpdateMirrorDevices();
             _deviceRow.Visible = list.Count > 1;
             foreach (var d in list.Where(d => d.State == "device" && !_names.ContainsKey(d.Serial))) FetchName(d.Serial);
             foreach (var d in list.Where(d => d.State == "unauthorized" && !_seenReady.Contains("?" + d.Serial)))
@@ -690,6 +764,7 @@ public sealed class MainForm : Form
             if (!t.IsCompletedSuccessfully || string.IsNullOrWhiteSpace(t.Result) || t.Result.Contains("error", StringComparison.OrdinalIgnoreCase)) return;
             _names[serial] = t.Result;
             _cboDevice.SetItems(_devices.Select(d => new Choice(d.Serial, DeviceLabel(d))), _cboDevice.SelectedKey);
+            UpdateMirrorDevices();
             UpdateHero();
         }));
     }
@@ -798,7 +873,7 @@ public sealed class MainForm : Form
         if (_ffmpeg == null)
             items.Add(CheckItem(Glyphs.Error, () => Theme.Danger, () => Theme.DangerSoft, "Thiếu ffmpeg.exe",
                 "Tải ffmpeg bản Windows (6.1 trở lên, ví dụ gyan.dev “full”) và đặt ffmpeg.exe cạnh UsbDisplay.exe.", null));
-        if (!Vdd.IsInstalled)
+        if (!_vddWorking)
         {
             var b = new FlatButton("Cài màn hình ảo", ButtonKind.Primary, Glyphs.Download);
             b.Click += (_, _) => AddVddMode();
@@ -1050,7 +1125,7 @@ public sealed class MainForm : Form
     void RefreshMonitors()
     {
         var outputs = Displays.Enumerate();
-        var items = new List<Choice> { new("auto", "Tự động (màn hình ảo – mở rộng)") };
+        var items = new List<Choice> { new("auto", "Màn hình ảo – mở rộng (mặc định)") };
         foreach (var o in outputs)
             items.Add(new Choice(o.DeviceName, (o.IsVirtual ? "Màn hình ảo" : o.FriendlyName) + $"  ·  {o.Bounds.Width}×{o.Bounds.Height} @ {o.RefreshHz} Hz" +
                                                (o.IsPrimary ? "  (chính)" : "") + "  –  " + o.DeviceName.Replace(@"\\.\", "")));
@@ -1058,22 +1133,25 @@ public sealed class MainForm : Form
         if (off != null && !outputs.Any(o => o.DeviceName == off.DeviceName))
             items.Add(new Choice(off.DeviceName, "Màn hình ảo (đang tắt, tự bật khi Bắt đầu)  –  " + off.DeviceName.Replace(@"\\.\", "")));
         _cboMonitor.SetItems(items, _cboMonitor.SelectedKey ?? _settings.Monitor);
-        if (!outputs.Any(o => o.IsVirtual) && off == null && !_warnedNoVirtual)
+        _vddWorking = outputs.Any(o => o.IsVirtual) || off != null;
+        if (!_vddWorking && !_warnedNoVirtual)
         {
             _warnedNoVirtual = true;
             Log("Chưa có màn hình ảo nào. Để dùng thiết bị như màn hình RỜI (mở rộng), cài Virtual Display Driver. Hiện chỉ có thể nhân bản (mirror) màn hình có sẵn.");
         }
     }
-    bool _warnedNoVirtual;
+    bool _warnedNoVirtual, _vddWorking; // _vddWorking: Windows đang có màn hình ảo (không chỉ có file cấu hình)
 
     void UpdateVddRow()
     {
-        bool ok = Vdd.IsInstalled;
+        bool ok = Vdd.IsInstalled && _vddWorking, broken = Vdd.IsInstalled && !_vddWorking;
         _rowVdd.Desc.Text = ok
             ? "Đã cài Virtual Display Driver. Thêm đúng độ phân giải của máy tính bảng nếu hình bị co giãn."
+            : broken
+            ? "Đã cài nhưng driver KHÔNG hoạt động (Windows không có màn hình ảo). Bấm Sửa để cài lại và bật lại driver; vẫn lỗi thì khởi động lại máy."
             : "Chưa cài. Cần có để máy tính bảng là màn hình MỞ RỘNG (không chỉ nhân bản). Cần quyền quản trị.";
-        _btnVdd.Text = ok ? "Thêm độ phân giải" : "Cài đặt…";
-        _btnVdd.Glyph = ok ? Glyphs.Add : Glyphs.Download;
+        _btnVdd.Text = ok ? "Thêm độ phân giải" : broken ? "Sửa driver…" : "Cài đặt…";
+        _btnVdd.Glyph = ok ? Glyphs.Add : broken ? Glyphs.Refresh : Glyphs.Download;
         _rowVdd.PerformLayout();
         _pageSettings?.PerformLayout();
     }
@@ -1099,9 +1177,9 @@ public sealed class MainForm : Form
     {
         var (w, hh, hz) = DeviceSize();
         if (_segOrient.SelectedIndex == 1) (w, hh) = (hh, w);
-        if (!Vdd.IsInstalled)
+        if (!Vdd.IsInstalled || !_vddWorking)
         {
-            Log("Cài Virtual Display Driver (gói driver đã ký số, cần quyền admin)…");
+            Log((Vdd.IsInstalled ? "Sửa" : "Cài") + " Virtual Display Driver (gói driver đã ký số, cần quyền admin)…");
             _btnVdd.Enabled = false;
             Task.Run(() => { var r = Vdd.InstallElevated(w, hh, hz); Thread.Sleep(2500); return r; })
                 .ContinueWith(t => SafeUi(() =>
@@ -1318,8 +1396,26 @@ public sealed class MainForm : Form
 
     async Task TakeShotLater()
     {
-        ShowPage(ShotPage.StartsWith("settings") ? _navSettings : ShotPage == "log" ? _navLog : _navHome);
+        if (_gate != null)
+        {
+            await Task.Delay(1500);
+            SaveShot(ShotPath);
+            Close();
+            return;
+        }
+        ShowPage(ShotPage.StartsWith("settings") ? _navSettings : ShotPage == "log" ? _navLog : ShotPage == "mirror" ? _navMirror : _navHome);
         await Task.Delay(3500);
+        if (ShotPage == "donate")
+        {
+            var df = new DonateForm();
+            df.Show(this);
+            await Task.Delay(600);
+            using (var bmp = new Bitmap(df.Width, df.Height)) { df.DrawToBitmap(bmp, new Rectangle(0, 0, df.Width, df.Height)); bmp.Save(ShotPath, System.Drawing.Imaging.ImageFormat.Png); }
+            df.Close();
+            SaveShot(ShotPath.Replace(".png", "-main.png"));
+            Close();
+            return;
+        }
         if (ShotDemo == "session")
         {
             // chạy một phiên THẬT qua đúng nút Bắt đầu / Dừng của giao diện
@@ -1369,6 +1465,12 @@ public sealed class MainForm : Form
         }
         SaveShot(ShotPath);
         Close();
+    }
+
+    void ShowDonate()
+    {
+        using var f = new DonateForm();
+        f.ShowDialog(this);
     }
 
     void SaveShot(string path)

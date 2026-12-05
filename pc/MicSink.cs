@@ -12,20 +12,27 @@ public sealed class MicSink : IDisposable
 {
     public const int Rate = 48000;
     // có thể chỉnh qua biến môi trường để thử nghiệm độ trễ
-    static readonly int TargetMs = Env("USBDISPLAY_MIC_TARGET", 30), DeviceFillMs = Env("USBDISPLAY_MIC_FILL", 20),
+    static readonly int TargetMsDefault = Env("USBDISPLAY_MIC_TARGET", 30), DeviceFillMs = Env("USBDISPLAY_MIC_FILL", 20),
         CatchUpMs = Env("USBDISPLAY_MIC_CATCHUP", 25), BufferMs = Env("USBDISPLAY_MIC_BUF", 100);
     const int MaxMs = 120;
     static int Env(string k, int d) => int.TryParse(Environment.GetEnvironmentVariable(k), out var v) ? v : d;
 
     public string DeviceId { get; init; }
     public string WavPath { get; init; }
+    /// <summary>1 = mono (micro tablet), 2 = stereo xen kẽ (âm thanh điện thoại khi chiếu màn hình).</summary>
+    public int Channels { get; init; } = 1;
+    /// <summary>Mức đệm chống giật mục tiêu (ms).</summary>
+    public int TargetMs { get; init; } = TargetMsDefault;
+    /// <summary>Tiền tố nhật ký.</summary>
+    public string Label { get; init; } = "Micro → PC";
     public event Action<string> Log;
     /// <summary>Đầu một xung âm (sau ≥100 ms im lặng) vừa tới – Stopwatch.GetTimestamp() lúc gói tới. Dùng để đo độ trễ.</summary>
     public event Action<long> Onset;
 
     readonly object _lock = new();
-    readonly short[] _ring = new short[Rate];  // 1 s
-    int _head, _count;                        // đọc tại _head, có _count mẫu
+    readonly short[] _ring = new short[Rate * 2];  // 1 s mono / 0,5 s stereo
+    int _head, _count;                        // đọc tại _head, có _count mẫu (mẫu đơn, stereo = 2 mẫu/khung)
+    int Samples(int ms) => Rate * Channels * ms / 1000;
     bool _primed;
     int _skipCtr;
     int _winMin = int.MaxValue, _winN;  // mức đệm thấp nhất trong ~1 s (100 chu kỳ 10 ms)
@@ -85,17 +92,18 @@ public sealed class MicSink : IDisposable
                 short v = (short)(pcm[offset + 2 * i] | (pcm[offset + 2 * i + 1] << 8));
                 int a = Math.Abs((int)v);
                 if (a > _peak) _peak = a;
-                if (a > 3000) { if (_silentRun > Rate / 10) onset = true; _silentRun = 0; } else _silentRun++;
+                if (a > 3000) { if (_silentRun > Rate * Channels / 10) onset = true; _silentRun = 0; } else _silentRun++;
                 if (DeviceId == null) continue;
-                if (_count == _ring.Length) { _head = (_head + 1) % _ring.Length; _count--; }
+                if (_count == _ring.Length) { _head = (_head + Channels) % _ring.Length; _count -= Channels; }
                 _ring[(_head + _count) % _ring.Length] = v;
                 _count++;
             }
             if (DeviceId == null) goto done;
             // tích trễ quá nhiều (vd. PC bận) -> bỏ phần cũ, giữ lại mức mục tiêu
-            if (_count > Rate * MaxMs / 1000)
+            if (_count > Samples(MaxMs))
             {
-                int drop = _count - Rate * TargetMs / 1000;
+                int drop = _count - Samples(TargetMs);
+                drop -= drop % Channels;
                 _head = (_head + drop) % _ring.Length;
                 _count -= drop;
                 _trims++;
@@ -109,7 +117,7 @@ public sealed class MicSink : IDisposable
     {
         lock (_lock)
         {
-            var r = (_packets, _qN > 0 ? _qSum / (double)_qN * 1000 / Rate : _count * 1000.0 / Rate, _underruns, _trims,
+            var r = (_packets, _qN > 0 ? _qSum / (double)_qN * 1000 / (Rate * Channels) : _count * 1000.0 / (Rate * Channels), _underruns, _trims,
                 _peak <= 0 ? -120 : 20 * Math.Log10(_peak / 32768.0),
                 _gapMax * 1000.0 / System.Diagnostics.Stopwatch.Frequency, _padN > 0 ? _padSum / (double)_padN * 1000 / Rate : 0);
             _packets = _underruns = _trims = _qSum = _qN = _padSum = _padN = _gapMax = 0;
@@ -126,7 +134,7 @@ public sealed class MicSink : IDisposable
             try { RenderUntilError(); lastErr = null; }
             catch (Exception e)
             {
-                if (e.Message != lastErr) Log?.Invoke("Micro → PC: " + e.Message);
+                if (e.Message != lastErr) Log?.Invoke(Label + ": " + e.Message);
                 lastErr = e.Message;
             }
             for (int i = 0; i < 10 && !_stop; i++) Thread.Sleep(100);
@@ -148,10 +156,10 @@ public sealed class MicSink : IDisposable
             client = (IAudioClient)o;
             // WAVEFORMATEX PCM 48 kHz mono 16-bit; AUTOCONVERTPCM để Windows tự đổi sang định dạng bộ trộn
             Marshal.WriteInt16(wfx, 0, 1);
-            Marshal.WriteInt16(wfx, 2, 1);
+            Marshal.WriteInt16(wfx, 2, (short)Channels);
             Marshal.WriteInt32(wfx, 4, Rate);
-            Marshal.WriteInt32(wfx, 8, Rate * 2);
-            Marshal.WriteInt16(wfx, 12, 2);
+            Marshal.WriteInt32(wfx, 8, Rate * 2 * Channels);
+            Marshal.WriteInt16(wfx, 12, (short)(2 * Channels));
             Marshal.WriteInt16(wfx, 14, 16);
             Marshal.WriteInt16(wfx, 16, 0);
             // Chạy theo sự kiện: Windows đánh thức đúng lúc thiết bị cần dữ liệu (không phụ thuộc độ phân giải bộ hẹn giờ 15,6 ms)
@@ -167,7 +175,7 @@ public sealed class MicSink : IDisposable
             string name = CoreAudio.RenderEndpoints(en).FirstOrDefault(e => e.Id == DeviceId)?.Name ?? DeviceId;
             // đệm thiết bị giữ ~1,5 chu kỳ (tối thiểu DeviceFillMs) – đủ an toàn mà không thêm trễ
             int fill = Math.Min((int)bufFrames, Math.Max(Rate * DeviceFillMs / 1000, periodFrames * 3 / 2));
-            Log?.Invoke($"Micro → PC: phát vào \"{name}\" (48 kHz mono, đệm ~{TargetMs} ms + thiết bị {fill * 1000 / Rate} ms, chu kỳ {defPeriod / 10000.0:0.#} ms)");
+            Log?.Invoke($"{Label}: phát vào \"{name}\" (48 kHz {(Channels == 2 ? "stereo" : "mono")}, đệm ~{TargetMs} ms + thiết bị {fill * 1000 / Rate} ms, chu kỳ {defPeriod / 10000.0:0.#} ms)");
             lock (_lock) _primed = false;
 
             bool started = false;
@@ -184,7 +192,7 @@ public sealed class MicSink : IDisposable
                 {
                     _qSum += _count; _qN++;
                     _padSum += pad; _padN++;
-                    if (!_primed && _count >= Rate * TargetMs / 1000) _primed = true;
+                    if (!_primed && _count >= Samples(TargetMs)) _primed = true;
                     // Thiết bị đích có lúc khựng (vd. ứng dụng vừa mở micro ảo) làm đệm phình lên và giữ nguyên trễ đó.
                     // Đệm vượt mục tiêu > 25 ms -> bỏ 1/50 mẫu (nhanh hơn 2 %, tai không nhận ra) cho tới khi về mục tiêu.
                     // Thêm: nếu đệm *thấp nhất* trong 1 giây vẫn > mục tiêu + 8 ms (dư ổn định, vd. sau một đợt gói dồn lúc mới bật)
@@ -192,27 +200,26 @@ public sealed class MicSink : IDisposable
                     _winMin = Math.Min(_winMin, _count);
                     if (++_winN >= 100)
                     {
-                        if (_primed && _winMin > Rate * (TargetMs + 8) / 1000) _settling = true;
+                        if (_primed && _winMin > Samples(TargetMs + 8)) _settling = true;
                         _winMin = int.MaxValue; _winN = 0;
                     }
-                    if (_settling && _count <= Rate * TargetMs / 1000) _settling = false;
-                    bool catchUp = _settling || _count > Rate * (TargetMs + CatchUpMs) / 1000;
-                    int outN = 0, used = 0;
+                    if (_settling && _count <= Samples(TargetMs)) _settling = false;
+                    bool catchUp = _settling || _count > Samples(TargetMs + CatchUpMs);
+                    int outN = 0, used = 0, wantS = want * Channels;
                     if (_primed)
                     {
-                        while (outN < want && used < _count)
+                        // theo khung (stereo = 2 mẫu) để không lệch kênh khi bỏ bớt
+                        while (outN < wantS && used + Channels <= _count)
                         {
-                            short v = _ring[(_head + used) % _ring.Length];
-                            used++;
-                            if (catchUp && ++_skipCtr >= 50) { _skipCtr = 0; continue; }
-                            d[outN++] = v;
+                            if (catchUp && ++_skipCtr >= 50) { _skipCtr = 0; used += Channels; continue; }
+                            for (int c = 0; c < Channels; c++) d[outN++] = _ring[(_head + used++) % _ring.Length];
                         }
                     }
-                    for (int i = outN; i < want; i++) d[i] = 0;
+                    for (int i = outN; i < wantS; i++) d[i] = 0;
                     _head = (_head + used) % _ring.Length;
                     _count -= used;
                     int take = outN;
-                    if (_primed && take < want) { _underruns++; _primed = false; }  // hết dữ liệu -> chờ đầy lại
+                    if (_primed && take < wantS) { _underruns++; _primed = false; }  // hết dữ liệu -> chờ đầy lại
                 }
                 Check(rc.ReleaseBuffer((uint)want, 0), "ReleaseBuffer");
                 if (!started) { Check(client.Start(), "Start"); started = true; }
